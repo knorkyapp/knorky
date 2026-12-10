@@ -6,7 +6,8 @@ your computer; an account and sync between devices are optional.
 **[Download for Windows](https://github.com/knorkyapp/knorky/releases/latest)** ·
 **[Web app](https://app.knorky.com)** ·
 **[Website: knorky.com](https://knorky.com)** ·
-**[Docs](https://knorky.com/en/docs/)**
+**[Docs](https://knorky.com/en/docs/)** ·
+**[Source code](https://github.com/knorkyapp/app)**
 
 The website is in German: [all features](https://knorky.com/funktionen/),
 [plans and prices](https://knorky.com/preise/),
@@ -119,9 +120,10 @@ in this repository. You can also send feedback from inside the app.
 
 ## Source code
 
-Knorky is open source under the
-[AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html). The Claude Code
-plugin's source is in [knorky-mod/](knorky-mod/), the directory's
-lighter version in [claude-plugin/](claude-plugin/). The app's source
-code is not public yet, but it is **available on request**: open an issue
-here and ask, and you will be invited to the source repository.
+Knorky is 100 % open source under the
+[AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html). The source of the
+desktop app, the web app and the sync server is in
+**[knorkyapp/app](https://github.com/knorkyapp/app)**: read it, build it,
+run your own sync server, or send a pull request. The Claude Code plugin's
+source is here, in [knorky-mod/](knorky-mod/), and the directory's lighter
+version in [claude-plugin/](claude-plugin/).
