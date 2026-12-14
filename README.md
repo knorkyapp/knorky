@@ -84,7 +84,7 @@ when you stop. Type this at the prompt of Claude Code:
 /plugin install knorky-mod --marketplace knorkyapp/knorky
 ```
 
-It needs a Knorky account with the Plus plan. How to sign in, the
+It needs a Knorky account; on knorky.com the free plan will do. How to sign in, the
 commands, and what to do when something is wrong:
 [the documentation](https://knorky.com/en/docs/claude-code-plugin/).
 

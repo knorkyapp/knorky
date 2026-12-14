@@ -27,8 +27,9 @@ own marketplace. Install one of the two, not both.
 ## What you need
 
 - Claude Code, in a terminal, an editor or the Claude desktop app.
-- A Knorky account whose plan includes the API. On the hosted service that
-  is the Plus plan.
+- A Knorky account whose plan includes the API. On the hosted service every
+  plan does, the free one too. On the free plan all repositories share your
+  one project; a project per repository needs Plus.
 
 ## Install
 
