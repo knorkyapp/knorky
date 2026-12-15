@@ -28,14 +28,14 @@ fits it:
 1. Find the task. If the git branch names an issue, call `list_tasks` with
    that `issue`: a Linear-style key such as `ENG-123` as it is; a GitHub
    issue number (as in `feat/102-…` or `gh-102`) as `owner/repo#102`, with
-   `owner/repo` from `git remote get-url origin`. Otherwise call
+   the owner and name of this repository on GitHub. Otherwise call
    `list_tasks` with a `search` for the topic, in the project. Only a task
    whose `task_type` is `"timed"` fits: a to-do holds no time.
 2. If none fits, call `create_task` in the project, with `task_type`
    `"timed"` and a short title of what the work achieves.
 3. Call `start_timer` with mode `"split"`: the task joins the running timers
    and the time is shared between them. Tell the user in one line:
-   `Tracking, split: <task>`. Do not ask first.
+   "Tracking, split: (task)". Do not ask first.
 
 When the user names a task: "too", "also", "add", "in parallel" and "split"
 mean mode `"split"`; "instead", "only this" and "stop the others" mean mode
