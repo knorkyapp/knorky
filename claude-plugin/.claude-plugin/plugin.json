@@ -1,7 +1,7 @@
 {
   "name": "knorky",
   "displayName": "Knorky",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Track your Claude Code work in the Knorky time tracker: Claude finds or creates the task and starts its timer, /track to see or change what runs, and to-dos with /todo",
   "author": {
     "name": "Knorky"

@@ -1,19 +1,18 @@
 ---
 description: 'Time tracking in Knorky: shows what runs, tracks only the task you name, adds one to the running timers, stops, or sets the project'
-argument-hint: 'task, add task, stop, or project name'
 ---
 
-Use the Knorky MCP server's tools for this time-tracking command. Its
-arguments are the text the user typed after the command's name, if any.
+The user wants to see or change what Knorky tracks. Use the tools of the Knorky
+MCP server. The user may have typed something after the command's name.
 
 Follow the `time-tracking` skill for this repository's project. Then act on
-the arguments:
+what the user typed:
 
-- **Empty:** call `get_running_timers`, and `get_time_totals` for today in the
+- **Nothing:** call `get_running_timers`, and `get_time_totals` for today in the
   user's time zone. Answer in a few lines: each running task with its
   project; that the time is split when several run; today's total in h:mm;
-  this repository's project, or "No project yet: /track project and its name";
-  and the link https://app.knorky.com.
+  this repository's project, or that it has none yet and how to
+  name one.
 - **stop:** call `stop_timer` on the task this session tracks, with a
   one-line note of what was done. If this session tracks nothing that runs,
   say so.
@@ -30,5 +29,5 @@ the arguments:
   then call `start_timer` with mode `"only"`, so the other timers stop.
   Answer: "Tracking: (task)", and name the timers it stopped.
 
-If no Knorky tools are available, say: "Knorky is not connected. Open /mcp,
-choose Knorky and sign in."
+If no Knorky tools are available, say that Knorky is not connected,
+and that the user can sign in to it from Claude Code's list of MCP servers.
