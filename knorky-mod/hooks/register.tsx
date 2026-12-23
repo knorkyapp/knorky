@@ -59,6 +59,8 @@ const ROW_KEY = /^work:.+:(\d{4}-\d{2}-\d{2}):[^:]+$/
 const UNSENT_KEY = /^work:[^:]+:unsent$/
 /** How long a turn's end waits for the server to take the rows. */
 const SEND_WAIT_MS = 3000
+/** How often a turn says it still works: the server believes it ten minutes. */
+const BEAT_MS = 3 * 60 * 1000
 
 // Each Claude Code session writes which task it tracks to a file of its own,
 // and rewrites it every minute. A session that ends stops its task only when
@@ -77,6 +79,12 @@ let branch = ''
 let issue: BranchIssue | null = null
 let folder = ''
 let mine = ''
+
+/** The row last reported as being worked on, until a report took it back. */
+type Beat = { key: string; sessionId: string; at: number; row: Row }
+let beaten: Beat | null = null
+/** Whether a main-loop turn runs: a sub-agent left behind by one says nothing. */
+let inTurn = false
 
 // The store is read and written one change at a time: steps of parallel
 // sub-agents would otherwise count over each other.
@@ -363,6 +371,56 @@ async function addStep($: Api, model: string, usage: StepUsage) {
   })
 }
 
+/** Takes back that the last beat's row is being worked on. */
+async function endBeat($: Api, last: Beat) {
+  if (beaten === last) beaten = null
+  const now = new Date(await $.clock.now()).toISOString()
+  // totals only ever rise on the server: an older count changes nothing
+  await call($, 'record_agent_work', report(last.sessionId, { ...last.row, last_at: now }))
+}
+
+/**
+ * Tells the server that Claude is working on this session's task, so the app
+ * shows it there: at a turn's first step, when the task changes, and every
+ * BEAT_MS. It carries the totals of the turns before; this turn's own come
+ * when it ends, and that report ends the mark too (endTurn).
+ */
+async function beat($: Api) {
+  if (!(await read($, server))) return
+  const task = await read($, sessionTask)
+  const now = await $.clock.now()
+  const day = localDay(now)
+  const k = await workKeys($)
+  const key = task ? `${k.row}:${day}:${task.id}` : null
+  const last = beaten
+  if (last && last.key === key && now - last.at < BEAT_MS) return
+  if (!inTurn) return
+  const stamp = new Date(now).toISOString()
+  const stored = key ? ((await $.store.get(key)) as Row | undefined) : undefined
+  // a parallel sub-agent's step may have got here first
+  if (beaten !== last) return
+  if (task && key) {
+    const row: Row = stored ?? {
+      ...NO_TOKENS,
+      day,
+      task_id: task.id,
+      project_id: null,
+      started_at: stamp,
+      last_at: stamp,
+      work_ms: 0,
+      turns: 0,
+    }
+    const sessionId = await $.session.id()
+    if (beaten !== last || !inTurn) return
+    beaten = { key, sessionId, at: now, row }
+    await call($, 'record_agent_work', {
+      ...report(sessionId, { ...row, last_at: stamp }),
+      working: true,
+    })
+  }
+  if (last && last.key !== key) await endBeat($, last)
+}
+
 /** Adds the turn and the waiting tokens to the row of its day and task. */
 async function closeTurn($: Api, durationMs: number) {
   const k = await workKeys($)
@@ -392,7 +450,7 @@ async function closeTurn($: Api, durationMs: number) {
   await $.store.delete(k.pending)
   const unsent = ((await $.store.get(k.unsent)) as string[] | undefined) ?? []
   if (!unsent.includes(key)) await $.store.set(k.unsent, [...unsent, key])
-  return k.unsent
+  return key
 }
 
 /**
@@ -455,10 +513,18 @@ async function sendRows($: Api, unsentKey: string, open: () => boolean) {
  * SEND_WAIT_MS; what is not sent by then goes next turn.
  */
 async function endTurn($: Api, durationMs: number) {
-  await serially(() => closeTurn($, durationMs))
+  inTurn = false
+  const last = beaten
+  beaten = null
+  let closed = ''
+  await serially(async () => {
+    closed = await closeTurn($, durationMs)
+  })
   const lists = (await $.store.keys()).filter((key) => UNSENT_KEY.test(key))
   let open = true
   const sending = (async () => {
+    // the turn ended on another task or day than the last beat's
+    if (last && last.key !== closed) await endBeat($, last)
     for (const list of lists) {
       if (!open) break
       await sendRows($, list, () => open)
@@ -783,6 +849,12 @@ export const register: Register = (on) => {
     if (e.reason === 'clear' || e.reason === 'resume') return next(e)
     tick?.cancel()
     seconds?.cancel()
+    inTurn = false
+    if (beaten) {
+      await endBeat($, beaten).catch((err: Error) =>
+        $.ui.log(`knorky: agent work not sent: ${err.message}`, { to: 'debug' }),
+      )
+    }
     await stopOwnTimers($)
     await writeClaim($, [])
     return next(e)
@@ -812,6 +884,11 @@ export const register: Register = (on) => {
   // What each model request cost, sub-agents' too: Claude's work, never the
   // person's working time.
   on('turn.step', async function* ($, e, next) {
+    if (e.agentId === undefined) inTurn = true
+    // sent while the model answers, inside this hook, and never waited for
+    void beat($).catch((err: Error) =>
+      $.ui.log(`knorky: could not say Claude is working: ${err.message}`, { to: 'debug' }),
+    )
     const result = yield* next(e)
     if (result.usage) {
       try {

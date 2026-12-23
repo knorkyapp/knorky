@@ -51,6 +51,8 @@ type World = {
   /** Tools whose next call the server answers with an error, once each. */
   failOnce?: Set<string>
   /** Tools whose next call the server never answers, once each. */
+  /** Leaves every report that Claude is working without an answer. */
+  hangBeats?: boolean
   hangOnce?: Set<string>
   /** Tools whose next call the server answers once the test calls `release`. */
   holdOnce?: Set<string>
@@ -153,6 +155,11 @@ function engine(on: On, timers: Timer[], calls: Call[], world: World = {}) {
   on('tool.register', (_, e) => ({ value: { tool: `mcp__knorky-mod__${e.name}` } }))
   on('mcp.call', (_, e) => {
     calls.push({ tool: e.tool, args: e.args })
+    // the word that Claude works, sent during a turn, is apart from the totals
+    if (e.args?.working === true) {
+      if (world.hangBeats) return new Promise<never>(() => undefined)
+      return { value: { content: [{ type: 'text', text: '{}' }], isError: false } }
+    }
     if (world.failOnce?.delete(e.tool)) {
       return { value: { content: [{ type: 'text', text: 'unreachable' }], isError: true } }
     }
@@ -1193,7 +1200,10 @@ function dayOf(ms: number) {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`
 }
 
-const reports = (calls: Call[]) => calls.filter((c) => c.tool === 'record_agent_work')
+const reports = (calls: Call[]) =>
+  calls.filter((c) => c.tool === 'record_agent_work' && c.args.working !== true)
+/** The reports that say Claude is working, sent while a turn runs. */
+const beats = (calls: Call[]) => calls.filter((c) => c.args?.working === true)
 
 /** A session tracking task "new" (Fix login) in project Acme. */
 async function tracking($: Api) {
@@ -1227,6 +1237,93 @@ test("a turn's time and tokens go to the server with the session task", async ($
     cache_read_tokens: 0,
     cache_write_tokens: 0,
   })
+})
+
+test('a running turn says so at its first step, then every few minutes', async ($, on) => {
+  const calls: Call[] = []
+  const clock = engine(on, [], calls, { steps: Array.from({ length: 6 }, () => usage(1, 1)) })
+
+  await tracking($)
+  await $.turn.start({ text: 'work', turnId: 'turn-1' })
+  await step($, 'turn-1', 0)
+  await clock.settle()
+  expect(beats(calls).length).toBe(1)
+  expect(beats(calls)[0]?.args).toMatchObject({ task_id: 'new', work_ms: 0, turns: 0 })
+
+  await clock.advance(60 * 1000)
+  await step($, 'turn-1', 1)
+  await clock.settle()
+  expect(beats(calls).length).toBe(1)
+  await clock.advance(2 * 60 * 1000)
+  await step($, 'turn-1', 2)
+  await clock.settle()
+  expect(beats(calls).length).toBe(2)
+
+  // the turn's own report, without the word, ends it
+  await $.turn.complete({ ...ANSWERED, durationMs: 3000 })
+  await clock.settle()
+  expect(reports(calls).length).toBe(1)
+  expect('working' in (reports(calls)[0]?.args ?? {})).toBe(false)
+
+  // a sub-agent that outlives the turn says nothing; the next turn does, at once
+  await step($, 'sub-1', 0, 'agent-1')
+  await clock.settle()
+  expect(beats(calls).length).toBe(2)
+  await step($, 'turn-2', 0)
+  await clock.settle()
+  expect(beats(calls).length).toBe(3)
+  // with the totals so far, never less
+  expect(beats(calls)[2]?.args).toMatchObject({ work_ms: 3000, turns: 1 })
+})
+
+test('a turn that changes its task takes the word back from the first', async ($, on) => {
+  const calls: Call[] = []
+  const clock = engine(on, [], calls, { steps: [usage(1, 1), usage(1, 1)] })
+  on('tool.call', () => ({ result: 'started' }))
+
+  await tracking($)
+  await $.turn.start({ text: 'work', turnId: 'turn-1' })
+  await step($, 'turn-1', 0)
+  await clock.advance(1000)
+  await $.tool.call({ tool: `mcp__${SERVER}__start_timer`, task_id: 't1' } as never)
+  await step($, 'turn-1', 1)
+  await clock.settle()
+
+  expect(beats(calls).map((c) => c.args.task_id)).toEqual(['new', 't1'])
+  expect(reports(calls).map((c) => c.args.task_id)).toEqual(['new'])
+  expect(reports(calls)[0]?.args.last_at).toBe(new Date(clock.now()).toISOString())
+})
+
+test('without a task, no word: the app has nothing to show it on', async ($, on) => {
+  const calls: Call[] = []
+  const clock = engine(on, [], calls, { steps: [usage(1, 1)] })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await turn($, 'turn-1', 1, 1000)
+  await clock.settle()
+  expect(beats(calls).length).toBe(0)
+})
+
+test('a session closed in the middle of a turn takes the word back', async ($, on) => {
+  const calls: Call[] = []
+  const clock = engine(on, [], calls, { steps: [usage(1, 1)] })
+  await tracking($)
+  await $.turn.start({ text: 'work', turnId: 'turn-1' })
+  await step($, 'turn-1', 0)
+  await clock.settle()
+  await $.session.end({ reason: 'other', sessionId: 'me' })
+  expect(beats(calls).length).toBe(1)
+  expect(reports(calls).map((c) => c.args.task_id)).toEqual(['new'])
+})
+
+test('a server that never answers the word holds neither step nor turn', async ($, on) => {
+  const calls: Call[] = []
+  const clock = engine(on, [], calls, { steps: [usage(1, 1)], hangBeats: true })
+  await tracking($)
+  await $.turn.start({ text: 'work', turnId: 'turn-1' })
+  expect(await within(step($, 'turn-1', 0))).not.toBe('blocked')
+  expect(await within($.turn.complete({ ...ANSWERED, durationMs: 1000 }))).not.toBe('blocked')
+  await clock.settle()
+  expect(reports(calls).length).toBe(1)
 })
 
 test('a second turn sends the totals of both', async ($, on) => {

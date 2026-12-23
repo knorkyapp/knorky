@@ -187,7 +187,11 @@ wrote most. The task is the one this session tracks; with none, the
 repository's project. A turn belongs to the day it ends on, in your time
 zone.
 
-The app shows it in the **Coding agents** card in Reports, and on the task's
+While a turn runs, the plugin also tells the server that Claude is working on
+this session's task: at the turn's start and every few minutes. The app shows
+a pulsing dot on that task until the turn ends.
+
+The app shows Claude's work in the **Coding agents** card in Reports, and on the task's
 page:
 
 ![The Coding agents card in Reports: time, tokens and an estimated price for today, this week and this month, with a line per agent](docs/coding-agents-card.png)
@@ -267,7 +271,8 @@ server, and no other server's. The band, `/track` and `/todo` read
 band's buttons, `/track` and `/todo` use `create_task`, `start_timer`,
 `stop_timer` and `end_break`, when you press or type them. At the end of a session, `stop_timer`
 ends the timers that session started. After each turn, `record_agent_work` sends Claude's
-own work. It also lists Claude Code's tools (`$.tool.list`), only to find the
+own work, and during a turn, every few minutes, that Claude is working on the
+session's task. It also lists Claude Code's tools (`$.tool.list`), only to find the
 server by its tool names.
 
 **What it sends, and where.** Everything goes to the Knorky MCP server at
@@ -279,7 +284,8 @@ nowhere else. Knorky's [privacy policy](https://knorky.com/privacy/) covers it.
   the work is done.
 - Your time zone and today's date, to ask for today's total.
 - Per day and task, Claude's own work: turn time, turn count, token counts, the
-  main model's name, a session id and the agent's name, `claude-code`.
+  main model's name, a session id and the agent's name, `claude-code`. During a
+  turn, that Claude is working on the task.
 
 The way out is `$.mcp.call`, which calls a tool on the MCP server over Claude
 Code's own connection to it. Though its hooks run during your conversation, the
@@ -296,10 +302,10 @@ permission rules.
 | `tool.call`      | Sees every tool call by name and passes each one on unchanged, with two exceptions: it refuses Claude's own calls of `record_agent_work`, and it answers `remember_project` itself. After a call to the Knorky server that changes a timer it reads the running timers again, so the band follows. After `start_timer` it notes that task as this session's. It reads no other tool's input or result. |
 | `tool.describe`  | Marks `record_agent_work` as deferred, so Claude does not see it among its usual tools. No other tool changes.                                                                                                                                                                                                                                                                                         |
 | `ui.render`      | Draws the line above the prompt once the server is connected. Otherwise it leaves that place as it was.                                                                                                                                                                                                                                                                                                |
-| `turn.step`      | Reads each model request's token counts and passes the result on unchanged.                                                                                                                                                                                                                                                                                                                            |
+| `turn.step`      | Reads each model request's token counts and passes the result on unchanged. Meanwhile it reports, every few minutes, that Claude is working on this session's task.                                                                                                                                                                                                                                    |
 | `turn.complete`  | Saves and sends Claude's own work and reads the running timers again.                                                                                                                                                                                                                                                                                                                                  |
 | `session.start`  | Runs the two `git` reads above, registers `/track` and `remember_project`, and starts the plugin's clocks.                                                                                                                                                                                                                                                                                             |
-| `session.end`    | Stops every timer this session started, unless another window tracks the same task. On `/clear` and `/resume` it stops none.                                                                                                                                                                                                                                                                           |
+| `session.end`    | Reports that Claude no longer works, if a turn was still running, and stops every timer this session started, unless another window tracks the same task. On `/clear` and `/resume` it stops none.                                                                                                                                                                                                     |
 
 The plugin has no hook on permission checks: your own rules and permission
 mode decide on every tool call.
