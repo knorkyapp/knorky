@@ -39,8 +39,8 @@ const sessionTask = atom(
 // The server is recognised by its tools, whatever name it was added under.
 const NEEDED = ['start_timer', 'stop_timer', 'get_running_timers', 'create_task']
 const REFRESH_MS = 60 * 1000
-// The plugin reports Claude's work itself; the model never calls this one.
-const PLUGIN_ONLY = /^mcp__.+__record_agent_work$/
+// The plugin's own reports to the server; the model never calls these.
+const PLUGIN_ONLY = /^mcp__.+__(record_agent_work|keep_timers)$/
 const PLUGIN_ONLY_SAYS = 'This tool is for the plugin only.'
 // The user's default for the timers Claude starts. A new key: what the
 // setting removed in 0.3.6 stored under "mode" does not come back by itself.
@@ -59,6 +59,13 @@ const ROW_KEY = /^work:.+:(\d{4}-\d{2}-\d{2}):[^:]+$/
 const UNSENT_KEY = /^work:[^:]+:unsent$/
 /** How long a turn's end waits for the server to take the rows. */
 const SEND_WAIT_MS = 3000
+/**
+ * How often the server hears that this session's timers are still in use. It
+ * ends one after ten minutes of silence, so a few may get lost.
+ */
+const KEEP_TIMERS_MS = 2 * 60 * 1000
+/** How soon a timer just started is reported, and a failed report repeated. */
+const KEEP_CHECK_MS = 10 * 1000
 /** How often a turn says it still works: the server believes it ten minutes. */
 const BEAT_MS = 3 * 60 * 1000
 
@@ -73,6 +80,11 @@ type Cancel = { cancel: () => void } | null
 
 let tick: Cancel = null
 let seconds: Cancel = null
+let keeping: Cancel = null
+/** Whether the server ends timers whose session fell silent. */
+let canKeep = false
+/** The tasks last reported, those the server knew, and when. */
+let kept: { asked: string; known: string[]; at: number } = { asked: '', known: [], at: 0 }
 let repoKey = ''
 let remote = ''
 let branch = ''
@@ -328,10 +340,43 @@ async function stopSessionTask($: Api) {
 /** The session is over: its timers end, but for one another session tracks too. */
 async function stopOwnTimers($: Api) {
   const stops = (await ownTimers($)).map(async (entry) => {
-    if (!(await sharedWithOthers($, entry.task_id))) await stopEntry($, entry)
+    if (await sharedWithOthers($, entry.task_id)) return
+    await stopEntry($, entry)
+    await update($, running, (all) => all.filter((r) => r.task_id !== entry.task_id))
   })
   // one the server cannot stop keeps running, and any app can stop it
   await Promise.allSettled(stops)
+}
+
+/**
+ * Tells the server that this session's timers are still in use. Claude Code
+ * cuts the connection before it says that a session ends, so nothing sent then
+ * arrives: the server ends the timers itself once these words stop.
+ */
+async function keepTimers($: Api) {
+  if (!canKeep || !(await read($, server))) return
+  const ids = (await ownTimers($)).map((r) => r.task_id).sort()
+  const asked = ids.join(' ')
+  const now = await $.clock.now()
+  if (asked === kept.asked && now - kept.at < KEEP_TIMERS_MS) return
+  const before = kept
+  kept = { asked, known: before.known.filter((id) => ids.includes(id)), at: now }
+  if (!ids.length) return
+  try {
+    const answer = (await call($, 'keep_timers', { task_ids: ids })) as { kept: string[] }
+    // one the server knew and no longer does was stopped elsewhere, or by it
+    const isGone = kept.known.some((id) => !answer.kept.includes(id))
+    kept = { ...kept, known: answer.kept }
+    if (isGone) await refresh($)
+  } catch (err) {
+    kept = { ...kept, asked: '' } // again at the next check
+    throw err
+  }
+}
+
+/** Before /exit closes the connection: the timers end now, not minutes later. */
+async function beforeExit($: Api) {
+  if (await read($, server)) await stopOwnTimers($)
 }
 
 /** Pauses the task: its timer stops, and it stays the session's task. */
@@ -670,14 +715,14 @@ async function findServer($: Api) {
     servers.set(srv, (servers.get(srv) ?? new Set<string>()).add(tool))
   }
   const found = [...servers].find(([, names]) => NEEDED.every((n) => names.has(n)))
+  if (found) canKeep = found[1].has('keep_timers')
   return found ? found[0] : null
 }
 
 /**
  * Every minute: this session's claim on its task, and the server, looked for
  * again until found: it can connect after the session started, or come back
- * after a reconnect. No call to the server: from a timer, Claude Code refuses
- * the plugin's calls. What runs is read in the hooks (turns, presses, /track).
+ * after a reconnect. What runs is read in the hooks (turns, presses, /track), not here.
  */
 async function everyMinute($: Api) {
   if (!(await read($, server))) {
@@ -840,6 +885,13 @@ export const register: Register = (on) => {
     if (found) await refresh($)
     tick = $.clock.every(REFRESH_MS, () => void everyMinute($))
     seconds = $.clock.every(1000, () => void countSecond($))
+    keeping = $.clock.every(
+      KEEP_CHECK_MS,
+      () =>
+        void keepTimers($).catch((err: Error) =>
+          $.ui.log(`knorky: could not keep the timers: ${err.message}`, { to: 'debug' }),
+        ),
+    )
     return started
   })
 
@@ -849,6 +901,7 @@ export const register: Register = (on) => {
     if (e.reason === 'clear' || e.reason === 'resume') return next(e)
     tick?.cancel()
     seconds?.cancel()
+    keeping?.cancel()
     inTurn = false
     if (beaten) {
       await endBeat($, beaten).catch((err: Error) =>
@@ -857,6 +910,12 @@ export const register: Register = (on) => {
     }
     await stopOwnTimers($)
     await writeClaim($, [])
+    return next(e)
+  })
+
+  // The one end of a session that is known while the connection still stands.
+  on('command.run', { command: 'exit' }, async ($, e, next) => {
+    await Promise.race([beforeExit($).catch(() => undefined), $.clock.sleep(SEND_WAIT_MS)])
     return next(e)
   })
 

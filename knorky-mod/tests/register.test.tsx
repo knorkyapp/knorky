@@ -3,7 +3,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import { branchIssue } from '../hooks/helpers.ts'
 
 const SERVER = 'claude_ai_Time'
-const TOOLS = ['start_timer', 'stop_timer', 'get_running_timers', 'create_task', 'list_tasks']
+const OLD_TOOLS = ['start_timer', 'stop_timer', 'get_running_timers', 'create_task', 'list_tasks']
+const TOOLS = [...OLD_TOOLS, 'keep_timers']
 
 const BAND = {
   plugin: 'knorky-mod',
@@ -174,6 +175,13 @@ function engine(on: On, timers: Timer[], calls: Call[], world: World = {}) {
     if (e.tool === 'stop_timer') {
       const at = timers.findIndex((t) => t.task_id === e.args.task_id)
       if (at >= 0) timers.splice(at, 1)
+    }
+    if (e.tool === 'keep_timers') {
+      const asked = e.args.task_ids as string[]
+      const kept = asked.filter((id) => timers.some((t) => t.task_id === id))
+      return {
+        value: { content: [{ type: 'text', text: JSON.stringify({ kept }) }], isError: false },
+      }
     }
     if (e.tool === 'end_break') world.onBreak = false
     if (e.tool === 'create_task') {
@@ -802,15 +810,75 @@ const ANSWERED = {
   reason: 'answer' as const,
 }
 
-test('no prompt for hours stops no timer: testing in a browser is work too', async ($, on) => {
+const keeps = (calls: Call[]) => calls.filter((c) => c.tool === 'keep_timers')
+
+test('the server hears of a timer at once, and every two minutes while idle', async ($, on) => {
+  const calls: Call[] = []
+  const clock = engine(on, [{ ...SCOREBOARD, task_id: 'app' }], calls)
+  await tracking($)
+  await clock.advance(11 * 1000)
+  // only this session's own, not the one that ran before
+  expect(keeps(calls).map((c) => c.args)).toEqual([{ task_ids: ['new'] }])
+  await clock.advance(100 * 1000)
+  expect(keeps(calls).length).toBe(1)
+  await clock.advance(20 * 1000)
+  expect(keeps(calls).length).toBe(2)
+})
+
+test('a session without a timer of its own, or an older server, hears nothing', async ($, on) => {
+  const calls: Call[] = []
+  const clock = engine(on, [{ ...SCOREBOARD }], calls, { tools: OLD_TOOLS })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.advance(60 * 1000)
+  await $.command.run({ command: 'track', args: 'project acme' })
+  await $.command.run({ command: 'track', args: 'Fix login' })
+  await clock.advance(60 * 1000)
+  expect(keeps(calls)).toEqual([])
+})
+
+test('a word the server missed is said again at the next check', async ($, on) => {
+  const calls: Call[] = []
+  const clock = engine(on, [], calls, { failOnce: new Set(['keep_timers']) })
+  await tracking($)
+  await clock.advance(21 * 1000)
+  expect(keeps(calls).length).toBe(2)
+})
+
+test('the band notices a timer the server ended, as after a night asleep', async ($, on) => {
+  const calls: Call[] = []
+  const timers: Timer[] = []
+  const clock = engine(on, timers, calls)
+  await tracking($)
+  await clock.advance(11 * 1000)
+  timers.length = 0
+  const reads = () => calls.filter((c) => c.tool === 'get_running_timers').length
+  const before = reads()
+  await clock.advance(121 * 1000)
+  expect(reads()).toBe(before + 1)
+  const said = keeps(calls).length
+  await clock.advance(5 * 60 * 1000)
+  expect(keeps(calls).length).toBe(said)
+})
+
+test('/exit stops the timer while the server can still be reached', async ($, on) => {
+  const calls: Call[] = []
+  engine(on, [], calls)
+  on('command.run', { command: 'exit' }, () => ({ text: 'bye' }))
+  await tracking($)
+  const said = await $.command.run({ command: 'exit', args: '' })
+  expect(calls.filter((c) => c.tool === 'stop_timer').map((c) => c.args.task_id)).toEqual(['new'])
+  expect(said.text).toBe('bye')
+})
+
+test('no prompt for an hour stops no timer: testing in a browser is work too', async ($, on) => {
   const calls: Call[] = []
   const clock = engine(on, [], calls)
 
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'track', args: 'project acme' })
   await $.command.run({ command: 'track', args: 'Fix login' })
-  // three hours without a prompt, in steps: the band's clock ticks every second
-  for (let i = 0; i < 6; i++) await clock.advance(30 * 60 * 1000)
+  // the band's clock ticks every second: more than an hour takes a test too long
+  for (let i = 0; i < 6; i++) await clock.advance(10 * 60 * 1000)
   await $.prompt.submit({ text: TURN.text })
   await $.turn.start(TURN)
   await $.turn.complete(ANSWERED)
@@ -1405,28 +1473,29 @@ test('a session past midnight puts each turn on its own day', async ($, on) => {
   expect(sent[1]?.started_at).toBe(new Date(morning - 1000).toISOString())
 })
 
-test('Claude may not call record_agent_work itself', async ($, on) => {
-  const calls: Call[] = []
-  engine(on, [], calls)
-  // the server's tool, had the plugin let the call through
-  on('tool.call', () => ({ result: 'recorded' }))
+for (const own of ['record_agent_work', 'keep_timers'])
+  test(`Claude may not call ${own} itself`, async ($, on) => {
+    const calls: Call[] = []
+    engine(on, [], calls)
+    // the server's tool, had the plugin let the call through
+    on('tool.call', () => ({ result: 'recorded' }))
 
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  const tool = `mcp__${SERVER}__record_agent_work`
-  const ran = (await $.tool.call({ tool, agent: 'claude-code', work_ms: 1 } as never)) as {
-    text?: string
-    deny?: string
-  }
-  expect(ran.deny ?? ran.text).toContain('This tool is for the plugin only.')
-  expect(reports(calls).length).toBe(0)
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    const tool = `mcp__${SERVER}__${own}`
+    const ran = (await $.tool.call({ tool, agent: 'claude-code', work_ms: 1 } as never)) as {
+      text?: string
+      deny?: string
+    }
+    expect(ran.deny ?? ran.text).toContain('This tool is for the plugin only.')
+    expect(reports(calls).length).toBe(0)
 
-  const described = await $.tool.describe({
-    tool,
-    description: 'Records agent work.',
-    provider: { plugin: `mcp:${SERVER}`, tier: 'user' },
-  } as never)
-  expect(described.isDeferred).toBe(true)
-})
+    const described = await $.tool.describe({
+      tool,
+      description: 'Records agent work.',
+      provider: { plugin: `mcp:${SERVER}`, tier: 'user' },
+    } as never)
+    expect(described.isDeferred).toBe(true)
+  })
 
 test('a failed send is carried by the next one', async ($, on) => {
   const calls: Call[] = []

@@ -17,8 +17,11 @@ you work with Claude on your Knorky account. The documentation is on
   key like `ENG-123`, or a GitHub issue number (`feat/102-…`, `gh-102`).
 - **One project per repository.** Claude asks once which project a
   repository's work goes to, and remembers it.
-- **Timers stop with the session.** When the session ends, every timer it
-  started ends. `/clear` and `/resume` end no timer, as you go on working. A
+- **Timers stop with the session.** `/exit` ends every timer the session
+  started at once. Close it any other way (Ctrl+C, the window, a crash, a
+  computer that sleeps), and Knorky ends them after about ten minutes without
+  a word from the session. The time counts only up to the last word, which
+  comes every two minutes. `/clear` and `/resume` end no timer, as you go on working. A
   quiet session keeps its timers: time without prompts, such as testing in a
   browser, is work too. When another Claude Code window tracks the same task,
   its timer keeps running. Timers you started in the app keep running.
@@ -222,9 +225,12 @@ include the API.
 server are both on. Turn off `claude.ai Knorky` in `/mcp`.
 
 **The timer kept running after I closed the session.** Another Claude Code
-window tracks the same task, so it keeps its timer. Or the server could not
-be reached when the session ended: stop it in the app, or ask Claude to
-stop it.
+window tracks the same task, so it keeps its timer. Or it ends within about
+ten minutes, back to when the session was last heard: only `/exit` ends it at
+once. On a server of your own, this needs a version that knows `keep_timers`.
+
+**The timer stopped while I was working.** The computer slept, or was offline,
+for more than ten minutes. Start it again with `/track <task>`.
 
 **The time goes to the wrong project.** `/track project <name>` changes it
 for this repository.
@@ -244,6 +250,7 @@ mcp__plugin_knorky_knorky__start_timer
 mcp__plugin_knorky_knorky__stop_timer
 mcp__plugin_knorky_knorky__end_break
 mcp__plugin_knorky_knorky__record_agent_work
+mcp__plugin_knorky_knorky__keep_timers
 ```
 
 ## What the plugin does on your computer
@@ -269,8 +276,9 @@ go into the rules Claude reads (see `prompt.compose` below).
 server, and no other server's. The band, `/track` and `/todo` read
 `get_running_timers`, `get_time_totals`, `list_tasks` and `list_projects`. The
 band's buttons, `/track` and `/todo` use `create_task`, `start_timer`,
-`stop_timer` and `end_break`, when you press or type them. At the end of a session, `stop_timer`
-ends the timers that session started. After each turn, `record_agent_work` sends Claude's
+`stop_timer` and `end_break`, when you press or type them. On `/exit`, `stop_timer`
+ends the timers that session started. Every two minutes while one of them runs,
+`keep_timers` says that the session is still open, also when nobody types. After each turn, `record_agent_work` sends Claude's
 own work, and during a turn, every few minutes, that Claude is working on the
 session's task. It also lists Claude Code's tools (`$.tool.list`), only to find the
 server by its tool names.
@@ -296,16 +304,17 @@ permission rules.
 
 **What its hooks do.**
 
-| Hook             | What it decides or changes                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `prompt.compose` | Adds one section to Claude's system prompt: the tracking rules, this repository's project, the branch, this session's task and what runs. They tell Claude to find or create a task and start its timer without asking first. Nothing else in the prompt changes.                                                                                                                                      |
-| `tool.call`      | Sees every tool call by name and passes each one on unchanged, with two exceptions: it refuses Claude's own calls of `record_agent_work`, and it answers `remember_project` itself. After a call to the Knorky server that changes a timer it reads the running timers again, so the band follows. After `start_timer` it notes that task as this session's. It reads no other tool's input or result. |
-| `tool.describe`  | Marks `record_agent_work` as deferred, so Claude does not see it among its usual tools. No other tool changes.                                                                                                                                                                                                                                                                                         |
-| `ui.render`      | Draws the line above the prompt once the server is connected. Otherwise it leaves that place as it was.                                                                                                                                                                                                                                                                                                |
-| `turn.step`      | Reads each model request's token counts and passes the result on unchanged. Meanwhile it reports, every few minutes, that Claude is working on this session's task.                                                                                                                                                                                                                                    |
-| `turn.complete`  | Saves and sends Claude's own work and reads the running timers again.                                                                                                                                                                                                                                                                                                                                  |
-| `session.start`  | Runs the two `git` reads above, registers `/track` and `remember_project`, and starts the plugin's clocks.                                                                                                                                                                                                                                                                                             |
-| `session.end`    | Reports that Claude no longer works, if a turn was still running, and stops every timer this session started, unless another window tracks the same task. On `/clear` and `/resume` it stops none.                                                                                                                                                                                                     |
+| Hook             | What it decides or changes                                                                                                                                                                                                                                                                                                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `prompt.compose` | Adds one section to Claude's system prompt: the tracking rules, this repository's project, the branch, this session's task and what runs. They tell Claude to find or create a task and start its timer without asking first. Nothing else in the prompt changes.                                                                                                                                                        |
+| `tool.call`      | Sees every tool call by name and passes each one on unchanged, with two exceptions: it refuses Claude's own calls of `record_agent_work` and `keep_timers`, and it answers `remember_project` itself. After a call to the Knorky server that changes a timer it reads the running timers again, so the band follows. After `start_timer` it notes that task as this session's. It reads no other tool's input or result. |
+| `tool.describe`  | Marks `record_agent_work` and `keep_timers` as deferred, so Claude does not see them among its usual tools. No other tool changes.                                                                                                                                                                                                                                                                                       |
+| `ui.render`      | Draws the line above the prompt once the server is connected. Otherwise it leaves that place as it was.                                                                                                                                                                                                                                                                                                                  |
+| `turn.step`      | Reads each model request's token counts and passes the result on unchanged. Meanwhile it reports, every few minutes, that Claude is working on this session's task.                                                                                                                                                                                                                                                      |
+| `turn.complete`  | Saves and sends Claude's own work and reads the running timers again.                                                                                                                                                                                                                                                                                                                                                    |
+| `session.start`  | Runs the two `git` reads above, registers `/track` and `remember_project`, and starts the plugin's clocks.                                                                                                                                                                                                                                                                                                               |
+| `session.end`    | Tries once more to say that Claude no longer works and to stop the timers this session started, unless another window tracks the same task. Claude Code has usually closed the connection by then, and the server ends them itself. On `/clear` and `/resume` it stops none.                                                                                                                                             |
+| `command.run`    | Before `/exit`, stops every timer this session started, for three seconds at most, and lets the command go on. Runs `/track` and `/todo`.                                                                                                                                                                                                                                                                                |
 
 The plugin has no hook on permission checks: your own rules and permission
 mode decide on every tool call.
@@ -314,8 +323,8 @@ mode decide on every tool call.
 adds. Whenever Claude calls it, after you have named a repository's project,
 the plugin answers in the tool's place by saving the project on your computer;
 Claude Code asks plugins to serve their own tools this way. Whenever Claude
-itself calls the server's `record_agent_work`, the plugin answers with a refusal,
-as that report is the plugin's to send. It stands in for no other tool, and every
+itself calls the server's `record_agent_work` or `keep_timers`, the plugin answers with
+a refusal, as those reports are the plugin's to send. It stands in for no other tool, and every
 other call gets what the tool itself returned.
 
 **Files it writes.** One file per session,
