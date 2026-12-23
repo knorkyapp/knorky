@@ -189,7 +189,7 @@ zone.
 
 While a turn runs, the plugin also tells the server that Claude is working on
 this session's task: at the turn's start and every few minutes. The app shows
-a pulsing dot on that task until the turn ends.
+a pulsing diamond on that task until the turn ends.
 
 The app shows Claude's work in the **Coding agents** card in Reports, and on the task's
 page:
